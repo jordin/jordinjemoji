@@ -1,27 +1,49 @@
 plugins {
-    id 'com.github.johnrengelman.shadow' version '7.1.2'
-    id 'java'
-    id 'java-library'
+    id "java-library"
+    id "maven-publish"
 }
 
-group 'in.jord'
-version '0.2.4-SNAPSHOT'
+group = "in.jord"
+version = "0.2.5"
 
 repositories {
     mavenCentral()
 }
 
+java {
+    withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 11
+}
+
 dependencies {
     implementation "com.vdurmont:emoji-java:5.1.1"
-    implementation 'io.github.classgraph:classgraph:4.8.146'
+    // emoji-java asks for org.json 20170516 (CVE-2022-45688, CVE-2023-5072); same API, current version.
+    implementation "org.json:json:20260814"
+    implementation "io.github.classgraph:classgraph:4.8.200"
+
+    testImplementation platform("org.junit:junit-bom:5.14.1")
+    testImplementation "org.junit.jupiter:junit-jupiter"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher"
 }
 
-import com.github.jengelman.gradle.plugins.shadow.tasks.ConfigureShadowRelocation
-
-task relocateShadowJar(type: ConfigureShadowRelocation) {
-    target = tasks.shadowJar
-    prefix = "jordinjemoji"
+test {
+    useJUnitPlatform()
 }
 
-tasks.shadowJar.dependsOn tasks.relocateShadowJar
-
+// A plain jar with its dependencies in the POM (no more shaded copies), so users see and pin them.
+publishing {
+    publications {
+        maven(MavenPublication) {
+            from components.java
+        }
+    }
+    repositories {
+        maven {
+            name = "bundle"
+            url = layout.buildDirectory.dir("bundle")
+        }
+    }
+}
