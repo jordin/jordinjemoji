@@ -5,20 +5,19 @@ import org.junit.jupiter.api.Test;
 
 class EmojiManagerTest {
     @Test
-    void findsEmojiOnTheClasspathAndMapsThem() {
+    void findsTheBundledTwemojiAndMapsThem() {
         EmojiManager manager = new EmojiManager();
 
-        Assertions.assertEquals(2, manager.getEmojiCount());
+        // The twemoji submodule (src/main/resources/twemoji) must be checked out: without it the jar has no artwork.
+        Assertions.assertTrue(manager.getEmojiCount() > 3000, "only " + manager.getEmojiCount() + " emoji found");
 
-        // Both the unicode emoji and its :alias: (parsed by emoji-java, which reads its list with org.json).
-        String converted = manager.convertEmojiToCodePoints("hi 😀 :grinning: 👍🏽");
+        // A unicode emoji, an :alias: (parsed by emoji-java, which reads its list with org.json) and a skin tone.
+        String converted = manager.convertEmojiToCodePoints("hi 🤔 :thinking: 👋🏽");
         int[] codePoints = converted.codePoints().filter(manager::hasCodePoint).toArray();
         Assertions.assertEquals(3, codePoints.length, converted);
-
-        for (int codePoint : codePoints) {
-            String resource = manager.getResource(codePoint);
-            Assertions.assertTrue(resource.equals("1f600.svg") || resource.equals("1f44d-1f3fd.svg"), resource);
-            Assertions.assertNotNull(manager.getResourceAsUrl(resource));
-        }
+        Assertions.assertEquals("1f914.svg", manager.getResource(codePoints[0]));
+        Assertions.assertEquals("1f914.svg", manager.getResource(codePoints[1]));
+        Assertions.assertEquals("1f44b-1f3fd.svg", manager.getResource(codePoints[2]));
+        Assertions.assertNotNull(manager.getResourceAsUrl("1f914.svg"));
     }
 }
