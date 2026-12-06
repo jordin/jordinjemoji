@@ -1,19 +1,25 @@
 package in.jord.jordinjemoji;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
-import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.IntPredicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.DataFormatException;
+import java.util.zip.Inflater;
 
 /**
  * The bundled emoji: twemoji artwork with names, each given a private-use code point so text can carry an emoji
@@ -27,22 +33,21 @@ public final class EmojiSet {
     public static final int DEFAULT_BASE_CODE_POINT = 0xF0000;
 
     private static final int MAGIC = 0x4A454D4A;
-    private static final int FORMAT = 1;
+    private static final int FORMAT = 2;
     private static final Pattern GRAPHEME = Pattern.compile("\\X");
 
-    private final int baseCodePoint;
-    private final List<Emoji> emoji;
-    private final Map<String, Emoji> bySequence;
-    private final Map<String, Emoji> byAlias;
+    private final Data data;
+    private final IntPredicate keepAsText;
 
-    private EmojiSet(int baseCodePoint, List<Emoji> emoji, Map<String, Emoji> byAlias) {
-        this.baseCodePoint = baseCodePoint;
-        this.emoji = emoji;
-        this.byAlias = byAlias;
-        this.bySequence = new HashMap<>(emoji.size() * 2);
-        for (Emoji each : emoji) {
-            this.bySequence.put(key(each.unicode()), each);
-        }
+    /** Everything read from emoji.dat. Shared by sets that differ only in options. */
+    private record Data(int baseCodePoint, List<Emoji> emoji, Map<String, Emoji> bySequence,
+                        Map<String, Emoji> byAlias, String[] aliasNames, int[] aliasIndexes,
+                        int[] svgBlock, int[] svgOffset, int[] svgLength, byte[][] blocks) {
+    }
+
+    private EmojiSet(Data data, IntPredicate keepAsText) {
+        this.data = data;
+        this.keepAsText = keepAsText;
     }
 
     private static final class Bundled {
@@ -60,18 +65,18 @@ public final class EmojiSet {
             if (stream == null) {
                 throw new IllegalStateException("emoji.dat is missing from the jar");
             }
-            return read(new DataInputStream(new BufferedInputStream(stream)), baseCodePoint);
+            return new EmojiSet(read(new DataInputStream(new BufferedInputStream(stream)), baseCodePoint), c -> false);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
     }
 
-    private static EmojiSet read(DataInputStream data, int baseCodePoint) throws IOException {
-        if (data.readInt() != MAGIC || data.readUnsignedByte() != FORMAT) {
+    private static Data read(DataInputStream in, int baseCodePoint) throws IOException {
+        if (in.readInt() != MAGIC || in.readUnsignedByte() != FORMAT) {
             throw new IOException("emoji.dat has an unknown format");
         }
 
-        int count = data.readUnsignedShort();
+        int count = in.readUnsignedShort();
         int last = baseCodePoint + count - 1;
         if (baseCodePoint < 0 || last > Character.MAX_CODE_POINT
                 || (baseCodePoint <= Character.MAX_SURROGATE && last >= Character.MIN_SURROGATE)) {
@@ -81,28 +86,43 @@ public final class EmojiSet {
 
         String[] unicode = new String[count];
         String[] resource = new String[count];
+        int[] svgBlock = new int[count];
+        int[] svgOffset = new int[count];
+        int[] svgLength = new int[count];
         for (int i = 0; i < count; i++) {
-            unicode[i] = data.readUTF();
-            resource[i] = data.readUTF();
+            unicode[i] = in.readUTF();
+            resource[i] = in.readUTF();
+            svgBlock[i] = in.readUnsignedShort();
+            svgOffset[i] = in.readInt();
+            svgLength[i] = in.readInt();
         }
 
         @SuppressWarnings("unchecked")
         List<String>[] aliases = new List[count];
-        String[] aliasNames = new String[data.readInt()];
+        String[] aliasNames = new String[in.readInt()];
         int[] aliasIndexes = new int[aliasNames.length];
         for (int i = 0; i < aliasNames.length; i++) {
-            aliasNames[i] = data.readUTF();
-            aliasIndexes[i] = data.readUnsignedShort();
+            aliasNames[i] = in.readUTF();
+            aliasIndexes[i] = in.readUnsignedShort();
             if (aliases[aliasIndexes[i]] == null) {
                 aliases[aliasIndexes[i]] = new ArrayList<>(2);
             }
             aliases[aliasIndexes[i]].add(aliasNames[i]);
         }
 
+        byte[][] blocks = new byte[in.readUnsignedShort()][];
+        for (int i = 0; i < blocks.length; i++) {
+            in.readInt(); // inflated length; each SVG's offset and length are enough
+            blocks[i] = new byte[in.readInt()];
+            in.readFully(blocks[i]);
+        }
+
         Emoji[] emoji = new Emoji[count];
+        Map<String, Emoji> bySequence = new HashMap<>(count * 2);
         for (int i = 0; i < count; i++) {
             emoji[i] = new Emoji(baseCodePoint + i, unicode[i], resource[i],
                     aliases[i] == null ? List.of() : List.copyOf(aliases[i]));
+            bySequence.put(key(unicode[i]), emoji[i]);
         }
 
         Map<String, Emoji> byAlias = new HashMap<>(aliasNames.length * 2);
@@ -110,36 +130,61 @@ public final class EmojiSet {
             byAlias.put(aliasNames[i], emoji[aliasIndexes[i]]);
         }
 
-        return new EmojiSet(baseCodePoint, Collections.unmodifiableList(Arrays.asList(emoji)), byAlias);
+        return new Data(baseCodePoint, Collections.unmodifiableList(Arrays.asList(emoji)), bySequence, byAlias,
+                aliasNames, aliasIndexes, svgBlock, svgOffset, svgLength, blocks);
+    }
+
+    /**
+     * The same set, except that a symbol which is text by default (©, ™, ♀, ❤: one code point that isn't
+     * {@code Emoji_Presentation}) stays text when {@code keepAsText} accepts it, for example when the font can
+     * draw it. Written with {@code U+FE0F} ({@code ❤️}) or by name ({@code :heart:}) it is still an emoji.
+     */
+    public EmojiSet keepingTextSymbols(IntPredicate keepAsText) {
+        return new EmojiSet(this.data, keepAsText);
     }
 
     public int baseCodePoint() {
-        return this.baseCodePoint;
+        return this.data.baseCodePoint();
     }
 
     public int size() {
-        return this.emoji.size();
+        return this.data.emoji().size();
     }
 
     /** Every emoji, in code point order. */
     public List<Emoji> all() {
-        return this.emoji;
+        return this.data.emoji();
     }
 
     /** Whether {@code codePoint} is one of this set's private-use code points. */
     public boolean contains(int codePoint) {
-        return codePoint >= this.baseCodePoint && codePoint - this.baseCodePoint < this.emoji.size();
+        return codePoint >= this.data.baseCodePoint() && codePoint - this.data.baseCodePoint() < this.size();
     }
 
     /** The emoji for one of this set's private-use code points, or null. */
     public Emoji byCodePoint(int codePoint) {
-        return this.contains(codePoint) ? this.emoji.get(codePoint - this.baseCodePoint) : null;
+        return this.contains(codePoint) ? this.data.emoji().get(codePoint - this.data.baseCodePoint()) : null;
     }
 
-    /** The emoji for exactly this Unicode sequence (with or without {@code U+FE0F}), or null. */
+    /**
+     * The emoji for exactly this Unicode sequence (with or without {@code U+FE0F}), or null. Null too for a
+     * text-presentation request ({@code U+FE0E}) and for a symbol kept as text (see {@link #keepingTextSymbols}).
+     */
     public Emoji find(CharSequence sequence) {
         String text = sequence.toString();
-        return text.indexOf('︎') >= 0 ? null : this.bySequence.get(key(text));
+        if (text.indexOf('︎') >= 0 || this.keptAsText(text)) {
+            return null;
+        }
+        return this.data.bySequence().get(key(text));
+    }
+
+    private boolean keptAsText(String text) {
+        if (text.isEmpty()) {
+            return false;
+        }
+        int codePoint = text.codePointAt(0);
+        return Character.charCount(codePoint) == text.length() && !Character.isEmojiPresentation(codePoint)
+                && this.keepAsText.test(codePoint);
     }
 
     /**
@@ -149,10 +194,10 @@ public final class EmojiSet {
     public Emoji alias(String name) {
         int bar = name.indexOf('|');
         if (bar < 0) {
-            return this.byAlias.get(name);
+            return this.data.byAlias().get(name);
         }
 
-        Emoji base = this.byAlias.get(name.substring(0, bar));
+        Emoji base = this.data.byAlias().get(name.substring(0, bar));
         int modifier = switch (name.substring(bar + 1)) {
             case "type_1_2" -> 0x1F3FB;
             case "type_3" -> 0x1F3FC;
@@ -171,17 +216,72 @@ public final class EmojiSet {
     public Emoji withSkinTone(Emoji emoji, int modifier) {
         String plain = key(emoji.unicode());
         int split = Character.charCount(plain.codePointAt(0));
-        return this.bySequence.get(plain.substring(0, split) + Character.toString(modifier) + plain.substring(split));
+        return this.data.bySequence().get(plain.substring(0, split) + Character.toString(modifier)
+                + plain.substring(split));
     }
 
-    /** The emoji's SVG on the classpath. */
-    public URL svg(Emoji emoji) {
-        return EmojiSet.class.getResource("svg/" + emoji.resource());
+    /**
+     * Emoji whose names match {@code query}, best first, at most {@code limit}: an exact name, then names that start
+     * with it, then names with a word that starts with it ({@code face} finds {@code melting_face}). Shorter names
+     * rank first within each group. Meant for {@code :} suggestions as someone types.
+     */
+    public List<Emoji> search(String query, int limit) {
+        if (query.isEmpty() || limit <= 0) {
+            return List.of();
+        }
+
+        record Hit(int rank, int length, int order, Emoji emoji) {
+        }
+        List<Hit> hits = new ArrayList<>();
+        String[] names = this.data.aliasNames();
+        for (int i = 0; i < names.length; i++) {
+            String name = names[i];
+            int rank = name.equals(query) ? 0 : name.startsWith(query) ? 1 : name.contains("_" + query) ? 2 : -1;
+            if (rank >= 0) {
+                hits.add(new Hit(rank, name.length(), i, this.data.emoji().get(this.data.aliasIndexes()[i])));
+            }
+        }
+        hits.sort(Comparator.comparingInt(Hit::rank).thenComparingInt(Hit::length).thenComparingInt(Hit::order));
+
+        Set<Emoji> found = new LinkedHashSet<>();
+        for (Hit hit : hits) {
+            if (found.add(hit.emoji()) && found.size() == limit) {
+                break;
+            }
+        }
+        return List.copyOf(found);
     }
 
-    /** Open the emoji's SVG. The caller closes it. */
+    /** The emoji's SVG, byte for byte as twemoji ships it. */
+    public byte[] svg(Emoji emoji) {
+        int index = emoji.codePoint() - this.data.baseCodePoint();
+        if (!this.contains(emoji.codePoint()) || !this.data.emoji().get(index).equals(emoji)) {
+            throw new IllegalArgumentException(emoji + " isn't from this set");
+        }
+
+        int offset = this.data.svgOffset()[index];
+        byte[] inflated = new byte[offset + this.data.svgLength()[index]];
+        Inflater inflater = new Inflater();
+        try {
+            inflater.setInput(this.data.blocks()[this.data.svgBlock()[index]]);
+            for (int done = 0; done < inflated.length; ) {
+                int read = inflater.inflate(inflated, done, inflated.length - done);
+                if (read == 0 && (inflater.finished() || inflater.needsInput())) {
+                    throw new IllegalStateException("emoji.dat is damaged at " + emoji.resource());
+                }
+                done += read;
+            }
+        } catch (DataFormatException e) {
+            throw new IllegalStateException("emoji.dat is damaged at " + emoji.resource(), e);
+        } finally {
+            inflater.end();
+        }
+        return Arrays.copyOfRange(inflated, offset, inflated.length);
+    }
+
+    /** The emoji's SVG as a stream. */
     public InputStream openSvg(Emoji emoji) {
-        return EmojiSet.class.getResourceAsStream("svg/" + emoji.resource());
+        return new ByteArrayInputStream(this.svg(emoji));
     }
 
     /**

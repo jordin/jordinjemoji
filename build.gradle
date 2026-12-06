@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "in.jord"
-version = "1.0.0"
+version = "1.1.0"
 
 repositories {
     mavenCentral()
@@ -60,5 +60,5 @@ publishing {
 
 // The sources jar is for the code; the artwork is already in the main jar.
 tasks.named("sourcesJar") {
-    exclude "in/jord/jordinjemoji/svg/**", "in/jord/jordinjemoji/emoji.dat"
+    exclude "in/jord/jordinjemoji/emoji.dat"
 }

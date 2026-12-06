@@ -6,10 +6,13 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
-import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -21,7 +24,7 @@ final class EmojiSetTest {
     private static final EmojiSet SET = EmojiSet.bundled();
 
     @Test
-    void everyEmojiHasItsArtworkAndItsOwnCodePoint() throws IOException {
+    void everyEmojiHasItsOriginalArtworkAndItsOwnCodePoint() throws IOException {
         assertTrue(SET.size() >= 4000, "only " + SET.size() + " emoji: was the twemoji submodule checked out?");
         Set<String> sequences = new HashSet<>();
         for (int i = 0; i < SET.size(); i++) {
@@ -30,10 +33,8 @@ final class EmojiSetTest {
             assertSame(emoji, SET.byCodePoint(emoji.codePoint()));
             assertSame(emoji, SET.find(emoji.unicode()));
             assertTrue(sequences.add(emoji.unicode()), emoji.unicode());
-            try (InputStream svg = SET.openSvg(emoji)) {
-                assertNotNull(svg, emoji.resource());
-                assertTrue(new String(svg.readNBytes(256)).contains("<svg"), emoji.resource());
-            }
+            byte[] original = Files.readAllBytes(Path.of("twemoji/assets/svg", emoji.resource()));
+            assertArrayEquals(original, SET.svg(emoji), emoji.resource());
         }
         assertFalse(SET.contains(SET.baseCodePoint() - 1));
         assertFalse(SET.contains(SET.baseCodePoint() + SET.size()));
@@ -103,5 +104,35 @@ final class EmojiSetTest {
         EmojiSet bmp = EmojiSet.load(0xE000);
         assertEquals(0xE000, bmp.baseCodePoint());
         assertEquals(SET.find("🤔").codePoint() - SET.baseCodePoint() + 0xE000, bmp.find("🤔").codePoint());
+    }
+
+    @Test
+    void searchRanksExactThenPrefixThenWordMatches() {
+        assertEquals(List.of(), SET.search("", 5));
+        assertEquals(SET.alias("thinking"), SET.search("thinking", 5).get(0));
+        assertTrue(SET.search("thi", 10).contains(SET.alias("thinking")));
+        assertTrue(SET.search("melt", 5).contains(SET.find("🫠")));
+        List<Emoji> faces = SET.search("face", 8);
+        assertEquals(8, faces.size());
+        assertEquals(faces.size(), new HashSet<>(faces).size());
+        for (Emoji emoji : faces) {
+            assertTrue(emoji.aliases().stream().anyMatch(a -> a.startsWith("face") || a.contains("_face")), emoji.toString());
+        }
+        assertEquals(List.of(), SET.search("zzzz_not_a_name", 5));
+    }
+
+    @Test
+    void textSymbolsCanStayText() {
+        EmojiSet text = SET.keepingTextSymbols(codePoint -> true);
+        assertNull(text.find("❤"));
+        assertNull(text.find("©"));
+        assertSame(SET.find("❤"), text.find("❤\uFE0F"));
+        assertSame(SET.find("😀"), text.find("😀"));
+        assertSame(SET.find("👩\u200D💻"), text.find("👩\u200D💻"));
+        assertEquals("© " + Character.toString(SET.find("❤").codePoint()), text.toCodePoints("© :heart:"));
+        assertEquals(Character.toString(SET.find("©").codePoint()), SET.toCodePoints("©"));
+        EmojiSet some = SET.keepingTextSymbols(codePoint -> codePoint == '©');
+        assertNull(some.find("©"));
+        assertSame(SET.find("™"), some.find("™"));
     }
 }
