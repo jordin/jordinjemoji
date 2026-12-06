@@ -1,4 +1,4 @@
-[submodule "src/main/resources/twemoji"]
-	path = src/main/resources/twemoji
-	url = https://github.com/twitter/twemoji
+[submodule "twemoji"]
+	path = twemoji
+	url = https://github.com/jdecked/twemoji
 	shallow = true

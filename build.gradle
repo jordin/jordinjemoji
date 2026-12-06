@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "in.jord"
-version = "0.2.6"
+version = "1.0.0"
 
 repositories {
     mavenCentral()
@@ -15,15 +15,26 @@ java {
 }
 
 tasks.withType(JavaCompile).configureEach {
-    options.release = 11
+    options.release = 21
+}
+
+// No runtime dependencies: the artwork and names are baked into the jar at build time (see data/README.md).
+def generateEmojiData = tasks.register("generateEmojiData", GenerateEmojiData) {
+    artwork = layout.projectDirectory.dir("twemoji/assets/svg")
+    gemoji = layout.projectDirectory.file("data/gemoji.json")
+    emojiJava = layout.projectDirectory.file("data/emoji-java.json")
+    unicodeTest = layout.projectDirectory.file("data/emoji-test.txt")
+    output = layout.buildDirectory.dir("generated/emoji")
+}
+
+sourceSets.main.resources.srcDir(generateEmojiData)
+
+tasks.withType(AbstractArchiveTask).configureEach {
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
 }
 
 dependencies {
-    implementation "com.vdurmont:emoji-java:5.1.1"
-    // emoji-java asks for org.json 20170516 (CVE-2022-45688, CVE-2023-5072); same API, current version.
-    implementation "org.json:json:20260814"
-    implementation "io.github.classgraph:classgraph:4.8.200"
-
     testImplementation platform("org.junit:junit-bom:5.14.1")
     testImplementation "org.junit.jupiter:junit-jupiter"
     testRuntimeOnly "org.junit.platform:junit-platform-launcher"
@@ -33,7 +44,6 @@ test {
     useJUnitPlatform()
 }
 
-// A plain jar with its dependencies in the POM (no more shaded copies), so users see and pin them.
 publishing {
     publications {
         maven(MavenPublication) {
@@ -46,4 +56,9 @@ publishing {
             url = layout.buildDirectory.dir("bundle")
         }
     }
+}
+
+// The sources jar is for the code; the artwork is already in the main jar.
+tasks.named("sourcesJar") {
+    exclude "in/jord/jordinjemoji/svg/**", "in/jord/jordinjemoji/emoji.dat"
 }
